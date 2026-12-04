@@ -6,6 +6,13 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <stdbool.h>
+#include <signal.h>
+
+static volatile sig_atomic_t stop_running = 0;
+
+static void handle_sigint(int _) {
+    stop_running = 1;
+}
 
 int main(int argc, char *argv[]) {
     // take in arg
@@ -15,9 +22,11 @@ int main(int argc, char *argv[]) {
     struct sockaddr_in addr;
     struct sockaddr_in6 addr6;
     socklen_t addrlen;
+    struct sigaction sig_act;
 
     memset(&addr, 0, sizeof(addr));
     memset(&addr6, 0, sizeof(addr6));
+    memset(&sig_act, 0, sizeof(sig_act));
 
     if (argc >= 2) {
         // check if it's v4 or v6
@@ -45,6 +54,7 @@ int main(int argc, char *argv[]) {
             }
 
             addr6.sin6_family = AF_INET6;
+            addr6.sin6_port = htons(0);
             if (bind(sockfd, (struct sockaddr *)&addr6, sizeof(addr6)) < 0) {
                 perror("bind");
                 return 1;
@@ -58,6 +68,7 @@ int main(int argc, char *argv[]) {
             }
 
             addr.sin_family = AF_INET;
+            addr.sin_port = htons(0);
             if (bind(sockfd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
                 perror("bind");
                 return 1;
@@ -73,15 +84,16 @@ int main(int argc, char *argv[]) {
 
         // allow ipv4
         int v6only = 0;
-        if (setsockopt(sockfd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) < 0) {
+        if (setsockopt(sockfd, IPPROTO_IPV6, IPV6_V6ONLY, &v6only, sizeof(v6only)) != 0) {
             perror("setsockopt");
             return 1;
         }
         // bind to any addr
         addr6.sin6_family = AF_INET6;
-        // addr6.sin6_addr = in6addr_any; // FIXME: use this to submit
-        addr6.sin6_addr = in6addr_loopback;
-        if (bind(sockfd, (struct sockaddr *)&addr6, sizeof(addr6)) < 0) {
+        addr6.sin6_addr = in6addr_any; // FIXME: use this to submit
+        addr6.sin6_port = htons(0);
+        // addr6.sin6_addr = in6addr_loopback;
+        if (bind(sockfd, (struct sockaddr *)&addr6, sizeof(addr6)) != 0) {
             perror("bind");
             return 1;
         }
@@ -115,12 +127,21 @@ int main(int argc, char *argv[]) {
 
     // main logic
     // TODO:
+    sig_act.sa_handler = handle_sigint;
+    sigemptyset(&sig_act.sa_mask);
+    if (sigaction(SIGINT, &sig_act, NULL) != 0) {
+        perror("sigaction");
+        close(sockfd);
+        return 1;
+    }
 
-    for (;;) {
+    while (!stop_running) {
         pause();
     }
 
     // clean up
+    fprintf(stdout, "Server exiting cleanly.\n");
+    fflush(stdout);
     close(sockfd);
 
     return 0;
