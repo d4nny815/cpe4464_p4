@@ -10,7 +10,8 @@
 
 static volatile sig_atomic_t stop_running = 0;
 
-static void handle_sigint(int _) {
+static void handle_sigint(int unused) {
+    (void)unused;
     stop_running = 1;
 }
 
@@ -75,7 +76,8 @@ int main(int argc, char *argv[]) {
             }
         }
     } else {
-        // bind on v6
+        // bind on both v4 and v6
+        is_v6 = true;
         sockfd = socket(AF_INET6, SOCK_STREAM, 0);
         if (sockfd < 0) {
             perror("socket");
@@ -90,9 +92,8 @@ int main(int argc, char *argv[]) {
         }
         // bind to any addr
         addr6.sin6_family = AF_INET6;
-        addr6.sin6_addr = in6addr_any; // FIXME: use this to submit
+        addr6.sin6_addr = in6addr_any;
         addr6.sin6_port = htons(0);
-        // addr6.sin6_addr = in6addr_loopback;
         if (bind(sockfd, (struct sockaddr *)&addr6, sizeof(addr6)) != 0) {
             perror("bind");
             return 1;
@@ -107,7 +108,7 @@ int main(int argc, char *argv[]) {
 
     // print BANNER
     // get port
-    if (argc == 2 && !is_v6) {
+    if (!is_v6) {
         addrlen = sizeof(addr);
         if (getsockname(sockfd, (struct sockaddr *)&addr, &addrlen) != 0) {
             perror("getsockname");
