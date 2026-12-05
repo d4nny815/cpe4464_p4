@@ -7,6 +7,8 @@
 #include <netinet/in.h>
 #include <stdbool.h>
 #include <signal.h>
+#include <errno.h>
+#include <poll.h>
 
 static volatile sig_atomic_t stop_running = 0;
 
@@ -103,6 +105,7 @@ int main(int argc, char *argv[]) {
     // set up socket (v4 and v6)
     if (listen(sockfd, SOMAXCONN) < 0) {
         perror("listen");
+        close(sockfd);
         return 1;
     }
 
@@ -112,6 +115,7 @@ int main(int argc, char *argv[]) {
         addrlen = sizeof(addr);
         if (getsockname(sockfd, (struct sockaddr *)&addr, &addrlen) != 0) {
             perror("getsockname");
+            close(sockfd);
             return 1;
         }
         port = ntohs(addr.sin_port);
@@ -119,6 +123,7 @@ int main(int argc, char *argv[]) {
         addrlen = sizeof(addr6);
         if (getsockname(sockfd, (struct sockaddr *)&addr6, &addrlen) != 0) {
             perror("getsockname");
+            close(sockfd);
             return 1;
         }
         port = ntohs(addr6.sin6_port);
@@ -126,8 +131,7 @@ int main(int argc, char *argv[]) {
     fprintf(stdout, "HTTP server is using TCP port %d\nHTTPS server is using TCP port -1\n", port);
     fflush(stdout);
 
-    // main logic
-    // TODO:
+    // set up signal handlers
     sig_act.sa_handler = handle_sigint;
     sigemptyset(&sig_act.sa_mask);
     if (sigaction(SIGINT, &sig_act, NULL) != 0) {
@@ -136,8 +140,95 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    // main loop
     while (!stop_running) {
-        pause();
+        // accept client conn
+        int client_fd = accept(sockfd, NULL, NULL);
+        if (client_fd < 0) {
+            perror("accept");
+            break;
+        }
+
+        // read request
+        //   store in buffer
+        //   if "\r\n\r\n" found
+        //     break
+        struct pollfd pollfd = {
+            client_fd,
+            POLLIN,
+            0,
+        };
+        if (poll(&pollfd, 1, -1) < 0) {
+            perror("poll");
+            close(client_fd);
+            continue;
+        }
+
+        char buffer[1024];
+        if (pollfd.revents & POLLIN) {
+            int bytes_read = read(client_fd, buffer, sizeof(buffer) - 1);
+            if (bytes_read < 0) {
+                perror("read");
+                close(client_fd);
+                continue;
+            }
+            buffer[bytes_read] = '\0';
+            printf("Request: %s\n", buffer);
+            if (!strstr(buffer, "\r\n\r\n")) {
+                printf("Request not complete\n");
+                // TODO: read more data
+            }
+        }
+
+        // parse
+        //   read <METHOD>
+        //     if not GET, reject
+        //   read <URL>
+        //     build file path
+        //     ? should I validate the path here?
+        //   read <VERSION>
+        //     if not HTTP/1.1, reject
+        // ? should I strdup before strtok? maybe once I malloc
+        char* method = strtok(buffer, " ");
+        if (strcmp(method, "GET") != 0) {
+            printf("Method not supported: %s\n", method);
+            // TODO: reject
+        }
+
+        char* url = strtok(NULL, " ");
+        if (!url) {
+            printf("No URL found\n");
+            // TODO: reject
+        }
+
+        char* version = strtok(NULL, " ");
+        if (strcmp(version, "HTTP/1.1\r\n\r\n") != 0 ||
+            strcmp(version, "HTTP1.1\r\n\r\n") != 0) {
+            printf("Version not supported: %s\n", version);
+            // TODO: reject
+        }
+
+        printf("Method: %s\n", method);
+        printf("URL: %s\n", url);
+        printf("Version: %s\n", version);
+
+        // gen resp
+        // TODO: what are the response codes?
+        // 200: OK
+
+        char* response_code = "HTTP/1.1 200 OK\r\n";
+        char* response_headers = "Content-Type: text/html\r\nContent-Length: 12\r\n\r\n";
+        char* response_body = "Hello, World!";
+        char* response_msg = malloc(strlen(response_code) + strlen(response_headers) + strlen(response_body) + 3);
+        sprintf(response_msg, "%s%s%s\r\n\r\n", response_code, response_headers, response_body);
+
+        // send resp
+        write(client_fd, response_msg, strlen(response_msg));
+        free(response_msg);
+        
+        // close client conn
+        close(client_fd);
+        break;
     }
 
     // clean up
