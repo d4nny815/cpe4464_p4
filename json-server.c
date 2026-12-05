@@ -9,6 +9,9 @@
 #include <signal.h>
 #include <errno.h>
 #include <poll.h>
+#include <stdint.h>
+
+#define REQ_BUF_INIT_CAP 1024
 
 static volatile sig_atomic_t stop_running = 0;
 
@@ -16,6 +19,24 @@ static void handle_sigint(int unused) {
     (void)unused;
     stop_running = 1;
 }
+
+
+typedef struct req_buf_t {
+    uint8_t* data;
+    size_t len;
+    size_t cap;
+} req_buf_t;
+
+req_buf_t* req_buf_init(size_t cap);
+void req_buf_free(req_buf_t* req);
+bool resize_req_buf(req_buf_t* req, size_t new_cap);
+
+int read_req(int fd, req_buf_t* req);
+
+
+
+
+
 
 int main(int argc, char *argv[]) {
     // take in arg
@@ -150,34 +171,18 @@ int main(int argc, char *argv[]) {
         }
 
         // read request
-        //   store in buffer
-        //   if "\r\n\r\n" found
-        //     break
-        struct pollfd pollfd = {
-            client_fd,
-            POLLIN,
-            0,
-        };
-        if (poll(&pollfd, 1, -1) < 0) {
-            perror("poll");
+        req_buf_t* req = req_buf_init(REQ_BUF_INIT_CAP);
+        if (!req) {
+            fprintf(stderr, "Failed to initialize request buffer\n");
             close(client_fd);
-            continue;
+            break;
         }
 
-        char buffer[1024];
-        if (pollfd.revents & POLLIN) {
-            int bytes_read = read(client_fd, buffer, sizeof(buffer) - 1);
-            if (bytes_read < 0) {
-                perror("read");
-                close(client_fd);
-                continue;
-            }
-            buffer[bytes_read] = '\0';
-            printf("Request: %s\n", buffer);
-            if (!strstr(buffer, "\r\n\r\n")) {
-                printf("Request not complete\n");
-                // TODO: read more data
-            }
+        if (read_req(client_fd, req) < 0) {
+            fprintf(stderr, "Failed to read request\n");
+            req_buf_free(req);
+            close(client_fd);
+            break;
         }
 
         // parse
@@ -189,28 +194,28 @@ int main(int argc, char *argv[]) {
         //   read <VERSION>
         //     if not HTTP/1.1, reject
         // ? should I strdup before strtok? maybe once I malloc
-        char* method = strtok(buffer, " ");
-        if (strcmp(method, "GET") != 0) {
-            printf("Method not supported: %s\n", method);
-            // TODO: reject
-        }
+        // char* method = strtok(buffer, " ");
+        // if (strcmp(method, "GET") != 0) {
+        //     printf("Method not supported: %s\n", method);
+        //     // TODO: reject
+        // }
 
-        char* url = strtok(NULL, " ");
-        if (!url) {
-            printf("No URL found\n");
-            // TODO: reject
-        }
+        // char* url = strtok(NULL, " ");
+        // if (!url) {
+        //     printf("No URL found\n");
+        //     // TODO: reject
+        // }
 
-        char* version = strtok(NULL, " ");
-        if (strcmp(version, "HTTP/1.1\r\n\r\n") != 0 ||
-            strcmp(version, "HTTP1.1\r\n\r\n") != 0) {
-            printf("Version not supported: %s\n", version);
-            // TODO: reject
-        }
+        // char* version = strtok(NULL, " ");
+        // if (strcmp(version, "HTTP/1.1\r\n\r\n") != 0 ||
+        //     strcmp(version, "HTTP1.1\r\n\r\n") != 0) {
+        //     printf("Version not supported: %s\n", version);
+        //     // TODO: reject
+        // }
 
-        printf("Method: %s\n", method);
-        printf("URL: %s\n", url);
-        printf("Version: %s\n", version);
+        // printf("Method: %s\n", method);
+        // printf("URL: %s\n", url);
+        // printf("Version: %s\n", version);
 
         // gen resp
         // TODO: what are the response codes?
@@ -219,13 +224,22 @@ int main(int argc, char *argv[]) {
         char* response_code = "HTTP/1.1 200 OK\r\n";
         char* response_headers = "Content-Type: text/html\r\nContent-Length: 12\r\n\r\n";
         char* response_body = "Hello, World!";
-        char* response_msg = malloc(strlen(response_code) + strlen(response_headers) + strlen(response_body) + 3);
+        // pieces + the extra "\r\n\r\n" in the format + the NUL
+        size_t response_len = strlen(response_code) + strlen(response_headers) + strlen(response_body) + 4;
+        char* response_msg = malloc(response_len + 1);
+        if (!response_msg) {
+            fprintf(stderr, "Failed to allocate response\n");
+            req_buf_free(req);
+            close(client_fd);
+            break;
+        }
         sprintf(response_msg, "%s%s%s\r\n\r\n", response_code, response_headers, response_body);
 
         // send resp
         write(client_fd, response_msg, strlen(response_msg));
         free(response_msg);
-        
+        req_buf_free(req);
+
         // close client conn
         close(client_fd);
         break;
@@ -239,5 +253,99 @@ int main(int argc, char *argv[]) {
     return 0;
 }
 
+
+req_buf_t* req_buf_init(size_t cap) {
+    req_buf_t* req = malloc(sizeof(req_buf_t));
+    if (!req) {
+        return NULL;
+    }
+
+    req->data = malloc(cap);
+    if (!req->data) {
+        free(req);
+        return NULL;
+    }
+
+    req->len = 0;
+    req->cap = cap;
+    
+    return req;
+}
+
+void req_buf_free(req_buf_t* req) {
+    if (!req) {
+        return;
+    }
+    free(req->data);
+    free(req);
+}
+
+bool resize_req_buf(req_buf_t* req, size_t new_cap) {
+    uint8_t* new_data = realloc(req->data, new_cap);
+    if (!new_data) {
+        return false;
+    }
+
+    req->data = new_data;
+    req->cap = new_cap;
+    return true;
+}
+
+int read_req(int fd, req_buf_t* req) {
+    /*
+    read request from fd into req_buf_t, blocks until request is complete
+    return 0 if \r\n\r\n found
+    return -1 if EOF or error
+    */
+
+    while (!stop_running) {
+        // set up pollfd
+        struct pollfd pollfd = {
+            fd,
+            POLLIN,
+            0,
+        };
+
+        if (poll(&pollfd, 1, -1) < 0) {
+            perror("poll");
+            return -1;
+        }
+        
+        if (!(pollfd.revents & POLLIN)) { // no data available
+            return -1;
+        }
+
+        // read into tmp buf
+        char tmp_buf[1024];
+        ssize_t bytes_read = read(fd, tmp_buf, sizeof(tmp_buf));
+        if (bytes_read < 0) {
+            perror("read");
+            return -1;
+        }
+
+        if (bytes_read == 0) {
+            return -1;
+        }
+
+        // keep growing chunk if needed
+        while (req->len + (size_t)bytes_read + 1 > req->cap) {
+            if (req->cap > SIZE_MAX / 2 || !resize_req_buf(req, req->cap * 2)) {
+                return -1;
+            }
+        }
+
+        // append to buf
+        memcpy(req->data + req->len, tmp_buf, (size_t)bytes_read);
+        req->len += (size_t)bytes_read;
+        req->data[req->len] = '\0';
+
+        // check if "\r\n\r\n" found
+        if (strstr((char *)req->data, "\r\n\r\n") != NULL) {
+            return 0;
+        }
+    }
+
+    return -1;
+}
 
 
