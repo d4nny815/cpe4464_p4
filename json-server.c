@@ -31,11 +31,20 @@ req_buf_t* req_buf_init(size_t cap);
 void req_buf_free(req_buf_t* req);
 bool resize_req_buf(req_buf_t* req, size_t new_cap);
 
+typedef struct req_t {
+    // ! dont need method since only GET is supported
+    char* path;
+    char* version;
+} req_t;
+
+req_t* req_init(void);
+void req_free(req_t* req);
+
 int read_req(int fd, req_buf_t* req);
-
-
-
-
+char* dup_str(const char* src);
+int parse_req(req_buf_t* buf, req_t* req);
+char* gen_resp(req_t* req, bool* do_quit);
+int send_resp(int fd, char* response_msg);
 
 
 int main(int argc, char *argv[]) {
@@ -170,78 +179,55 @@ int main(int argc, char *argv[]) {
             break;
         }
 
-        // read request
-        req_buf_t* req = req_buf_init(REQ_BUF_INIT_CAP);
-        if (!req) {
+        // alloc req buf
+        req_buf_t* req_buf = req_buf_init(REQ_BUF_INIT_CAP);
+        if (!req_buf) {
             fprintf(stderr, "Failed to initialize request buffer\n");
             close(client_fd);
             break;
         }
 
-        if (read_req(client_fd, req) < 0) {
+        // read request
+        if (read_req(client_fd, req_buf) < 0) {
             fprintf(stderr, "Failed to read request\n");
-            req_buf_free(req);
+            req_buf_free(req_buf);
             close(client_fd);
             break;
         }
 
-        // parse
-        //   read <METHOD>
-        //     if not GET, reject
-        //   read <URL>
-        //     build file path
-        //     ? should I validate the path here?
-        //   read <VERSION>
-        //     if not HTTP/1.1, reject
-        // ? should I strdup before strtok? maybe once I malloc
-        // char* method = strtok(buffer, " ");
-        // if (strcmp(method, "GET") != 0) {
-        //     printf("Method not supported: %s\n", method);
-        //     // TODO: reject
-        // }
-
-        // char* url = strtok(NULL, " ");
-        // if (!url) {
-        //     printf("No URL found\n");
-        //     // TODO: reject
-        // }
-
-        // char* version = strtok(NULL, " ");
-        // if (strcmp(version, "HTTP/1.1\r\n\r\n") != 0 ||
-        //     strcmp(version, "HTTP1.1\r\n\r\n") != 0) {
-        //     printf("Version not supported: %s\n", version);
-        //     // TODO: reject
-        // }
-
-        // printf("Method: %s\n", method);
-        // printf("URL: %s\n", url);
-        // printf("Version: %s\n", version);
+        // parse req
+        req_t* req = req_init();
+        if (!req || parse_req(req_buf, req) < 0) {
+            fprintf(stderr, "Invalid request. Try again\n");
+            req_buf_free(req_buf);
+            req_free(req);
+            close(client_fd);
+            break;
+        }
+        req_buf_free(req_buf);
 
         // gen resp
-        // TODO: what are the response codes?
-        // 200: OK
-
-        char* response_code = "HTTP/1.1 200 OK\r\n";
-        char* response_headers = "Content-Type: text/html\r\nContent-Length: 12\r\n\r\n";
-        char* response_body = "Hello, World!";
-        // pieces + the extra "\r\n\r\n" in the format + the NUL
-        size_t response_len = strlen(response_code) + strlen(response_headers) + strlen(response_body) + 4;
-        char* response_msg = malloc(response_len + 1);
+        bool do_quit = false;
+        char* response_msg = gen_resp(req, &do_quit);
+        req_free(req); // no longer needed
         if (!response_msg) {
-            fprintf(stderr, "Failed to allocate response\n");
-            req_buf_free(req);
             close(client_fd);
             break;
         }
-        sprintf(response_msg, "%s%s%s\r\n\r\n", response_code, response_headers, response_body);
 
         // send resp
-        write(client_fd, response_msg, strlen(response_msg));
+        if (send_resp(client_fd, response_msg) < 0) {
+            free(response_msg);
+            close(client_fd);
+            break;
+        }
         free(response_msg);
-        req_buf_free(req);
 
         // close client conn
         close(client_fd);
+        if (do_quit) {
+            stop_running = 1;
+        }
         break;
     }
 
@@ -348,4 +334,158 @@ int read_req(int fd, req_buf_t* req) {
     return -1;
 }
 
+
+char* dup_str(const char* src) {
+    /*
+    malloc a copy so smartalloc can free it
+    return the copy, or NULL if malloc fails
+    */
+
+    char* copy = malloc(strlen(src) + 1);
+    if (!copy) {
+        return NULL;
+    }
+    strcpy(copy, src);
+    copy[strlen(src)] = '\0';
+    return copy;
+}
+
+req_t* req_init(void) {
+    req_t* req = malloc(sizeof(req_t));
+    if (!req) {
+        return NULL;
+    }
+
+    req->path = NULL;
+    req->version = NULL;
+    return req;
+}
+
+void req_free(req_t* req) {
+    if (!req) {
+        return;
+    }
+    free(req->path);
+    free(req->version);
+    free(req);
+}
+
+int parse_req(req_buf_t* buf, req_t* req) {
+    /*
+    parse request from req_buf_t into req
+    return 0 if valid request
+    return -1 if invalid request
+    */
+
+    // dup string so dont lose it
+    char* buffer = dup_str((char*)buf->data);
+    if (!buffer) {
+        fprintf(stderr, "Failed to allocate buffer\n");
+        return -1;
+    }
+
+    // read <METHOD>
+    // if not GET, reject
+    char* method = strtok(buffer, " ");
+    if (!method || strcmp(method, "GET") != 0) {
+        fprintf(stderr, "Method not supported\n");
+        free(buffer);
+        return -1;
+    }
+
+    // read <URL>
+    char* url = strtok(NULL, " ");
+    if (!url) {
+        fprintf(stderr, "No URL found\n");
+        free(buffer);
+        return -1;
+    }
+
+    // read <VERSION>
+    // both "HTTP/1.1" and "HTTP1.1" match
+    char* version = strtok(NULL, " \r\n");
+    if (!version ||
+        (strcmp(version, "HTTP/1.1") != 0 && strcmp(version, "HTTP1.1") != 0)) {
+        fprintf(stderr, "Version not supported\n");
+        free(buffer);
+        return -1;
+    }
+
+    // req now owns copies of url and version
+    req->path = dup_str(url);
+    req->version = dup_str(version);
+    
+    // clean up
+    free(buffer);
+    if (!req->path || !req->version) {
+        return -1;
+    }
+
+    return 0;
+}
+
+char* gen_resp(req_t* req, bool* do_quit) {
+    /*
+    build a 200 JSON response for a good path
+    return malloc'd message
+    return NULL if the path is invalid
+    set do_quit if the path is /json/quit
+    */
+
+    const char* body = NULL;
+    *do_quit = false;
+
+    // validate the path here
+    // TODO: open file and read contents into body
+    if (strcmp(req->path, "/json/implemented.json") == 0) {
+        body = "[{\"feature\": \"about\", \"URL\": \"/json/about\"},{\"feature\": \"quit\", \"URL\": \"/json/quit\"}]";
+    } else if (strcmp(req->path, "/json/about.json") == 0) {
+        body = "{\"author\": \"Daniel Gutierrez\", \"email\": \"jguti151@calpoly.edu\", \"major\": \"CPE\"}";
+    } else if (strcmp(req->path, "/json/quit.json") == 0) {
+        body = "{\"result\": \"success\"}";
+        *do_quit = true;
+    } else {
+        fprintf(stderr, "Unknown path: %s\n", req->path);
+        return NULL;
+    }
+
+    char* response_code = "HTTP/1.1 200 OK\r\n";
+    char* response_type = "Content-Type: application/json\r\n";
+    char content_length[64];
+    sprintf(content_length, "Content-Length: %zu\r\n\r\n", strlen(body));
+
+    size_t response_len = strlen(response_code) + strlen(response_type) + strlen(content_length) + strlen(body);
+    char* response_msg = malloc(response_len + 1);
+    if (!response_msg) {
+        fprintf(stderr, "Failed to allocate response\n");
+        return NULL;
+    }
+
+    // ? should there be a null terminator here?
+    sprintf(response_msg, "%s%s%s%s", response_code, response_type, content_length, body);
+    
+    return response_msg;
+}
+
+int send_resp(int fd, char* response_msg) {
+    /*
+    write the whole response
+    return 0 if all bytes were written
+    return -1 on error
+    */
+
+    size_t sent = 0;
+    size_t response_len = strlen(response_msg);
+    while (sent < response_len) {
+        ssize_t nwrite = write(fd, response_msg + sent, response_len - sent);
+        if (nwrite < 0) {
+            return -1;
+        }
+        if (nwrite == 0) {
+            return -1;
+        }
+        sent += (size_t)nwrite;
+    }
+    return 0;
+}
 
