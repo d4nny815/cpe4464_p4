@@ -176,7 +176,7 @@ int main(int argc, char *argv[]) {
         int client_fd = accept(sockfd, NULL, NULL);
         if (client_fd < 0) {
             perror("accept");
-            break;
+            continue;
         }
 
         // alloc req buf
@@ -184,7 +184,7 @@ int main(int argc, char *argv[]) {
         if (!req_buf) {
             fprintf(stderr, "Failed to initialize request buffer\n");
             close(client_fd);
-            break;
+            continue;
         }
 
         // read request
@@ -192,7 +192,7 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "Failed to read request\n");
             req_buf_free(req_buf);
             close(client_fd);
-            break;
+            continue;
         }
 
         // parse req
@@ -202,7 +202,7 @@ int main(int argc, char *argv[]) {
             req_buf_free(req_buf);
             req_free(req);
             close(client_fd);
-            break;
+            continue;
         }
         req_buf_free(req_buf);
 
@@ -212,14 +212,14 @@ int main(int argc, char *argv[]) {
         req_free(req); // no longer needed
         if (!response_msg) {
             close(client_fd);
-            break;
+            continue;
         }
 
         // send resp
         if (send_resp(client_fd, response_msg) < 0) {
             free(response_msg);
             close(client_fd);
-            break;
+            continue;
         }
         free(response_msg);
 
@@ -228,7 +228,6 @@ int main(int argc, char *argv[]) {
         if (do_quit) {
             stop_running = 1;
         }
-        break;
     }
 
     // clean up
@@ -439,9 +438,9 @@ char* gen_resp(req_t* req, bool* do_quit) {
     // TODO: open file and read contents into body
     if (strcmp(req->path, "/json/implemented.json") == 0) {
         body = "[{\"feature\": \"about\", \"URL\": \"/json/about\"},{\"feature\": \"quit\", \"URL\": \"/json/quit\"}]";
-    } else if (strcmp(req->path, "/json/about.json") == 0) {
+    } else if (strcmp(req->path, "/json/about") == 0) {
         body = "{\"author\": \"Daniel Gutierrez\", \"email\": \"jguti151@calpoly.edu\", \"major\": \"CPE\"}";
-    } else if (strcmp(req->path, "/json/quit.json") == 0) {
+    } else if (strcmp(req->path, "/json/quit") == 0) {
         body = "{\"result\": \"success\"}";
         *do_quit = true;
     } else {
